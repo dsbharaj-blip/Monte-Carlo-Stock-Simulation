@@ -3,8 +3,8 @@ import type { Metadata, Viewport } from 'next'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'Pathwise — Projection & Stock Analysis',
-  description: 'Explore hypothetical portfolio projections and analyze historical stock and fund performance with transparent assumptions.',
+  title: 'Pathwise — Portfolio Projection Lab',
+  description: 'Explore hypothetical portfolio outcomes with transparent, user-controlled assumptions. Educational tool, not financial advice.',
   generator: 'v0.app',
   icons: {
     icon: [
@@ -39,7 +39,7 @@ export default function RootLayout({
   children: React.ReactNode
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" className="bg-background">
       <body className="antialiased">
         {children}
         {process.env.NODE_ENV === 'production' && <Analytics />}

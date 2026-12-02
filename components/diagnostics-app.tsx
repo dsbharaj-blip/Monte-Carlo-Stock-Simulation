@@ -4,10 +4,11 @@ import { useState } from 'react'
 import { Activity, BarChart3, Check, CircleHelp, Play, X } from 'lucide-react'
 import { mulberry32, runSimulationEngine, sampleLognormalGrossReturns, type GlobalSettings, type Scenario } from '@/lib/projection'
 import { analyzePrices, benchmarkStats, correlation, portfolioPeriodReturns } from '@/lib/stock-analysis'
+import { lifeExpectancyFactor } from '@/src/data/life-tables'
 
 type CheckState = { id: string; label: string; status: 'pending' | 'running' | 'passed' | 'failed'; detail?: string }
 const names = [
-  ['deterministic', 'Deterministic loop and $566,765 example'], ['seed', 'Seed repeatability and variation'], ['lognormal', 'Lognormal mean over 200,000 draws'], ['percentiles', 'Percentile ordering each year'], ['inflation', 'Real value equals nominal divided by CPI'], ['finite', 'Five randomized inputs contain finite outputs'], ['depletion', 'Withdrawal depletion in year 4'], ['large', '100,000 paths × 30 years completes'], ['cancel', 'Cancellation aborts without partial results'], ['cagr', 'Stock CAGR known answer'], ['drawdown', 'Stock maximum drawdown known answer'], ['benchmark', 'Correlation and beta known answers'], ['portfolio', 'No-rebalance portfolio known answer'],
+  ['deterministic', 'Deterministic loop and $566,765 example'], ['seed', 'Seed repeatability and variation'], ['lognormal', 'Lognormal mean over 200,000 draws'], ['percentiles', 'Percentile ordering each year'], ['inflation', 'Real value equals nominal divided by CPI'], ['finite', 'Five randomized inputs contain finite outputs'], ['depletion', 'Withdrawal depletion in year 4'], ['large', '100,000 paths × 30 years completes'], ['cancel', 'Cancellation aborts without partial results'], ['life-table', 'IRS life expectancy factors'], ['cagr', 'Stock CAGR known answer'], ['drawdown', 'Stock maximum drawdown known answer'], ['benchmark', 'Correlation and beta known answers'], ['portfolio', 'No-rebalance portfolio known answer'],
 ] as const
 const makeSettings = (overrides: Partial<GlobalSettings> = {}): GlobalSettings => ({ simulations: 10000, seed: 1337, inflationMeanPct: 0, inflationVolPct: 0, currency: 'USD', inflationAdjusted: false, ...overrides })
 const makeScenario = (overrides: Partial<Scenario> = {}): Scenario => ({ id: 'diagnostic', name: 'Diagnostic', startingBalance: 0, annualContribution: 6000, contributionGrowthPct: 0, accumulationYears: 30, withdrawalYears: 0, annualWithdrawalToday: 0, expectedReturnPct: 7, volatilityPct: 0, annualFeePct: 0, distribution: 'lognormal', degreesOfFreedom: 5, ...overrides })
@@ -75,6 +76,10 @@ export default function DiagnosticsApp() {
       let cancelled = false, progressSeen = false
       try { await runSimulationEngine({ scenarios: [makeScenario({ accumulationYears: 20 })], settings: makeSettings() }, 9, { cancelled: () => cancelled, progress: () => { cancelled = true; progressSeen = true } }); throw new Error('Cancellation did not abort the run.') }
       catch (error) { assert(progressSeen && error instanceof Error && error.name === 'AbortError', 'Cancellation returned a partial result or failed to abort cleanly.') }
+    })
+    await step('life-table', () => {
+      assert(lifeExpectancyFactor(72, 'uniform') === 27.4 && lifeExpectancyFactor(75, 'uniform') === 24.6 && lifeExpectancyFactor(80, 'uniform') === 20.2 && lifeExpectancyFactor(90, 'uniform') === 12.2, 'Uniform Lifetime factor spot checks failed.')
+      assert(lifeExpectancyFactor(150, 'uniform') === 2, 'Ages above the published table must use the final factor.')
     })
     await step('cagr', () => { const asset = analyzePrices({ id: 'double', name: 'Double', points: [{ date: '2021-01-01', close: 100 }, { date: '2023-01-01', close: 200 }] }); assert(Math.abs(asset.stats.cagr - .4142) < .001, `CAGR was ${asset.stats.cagr}.`) })
     await step('drawdown', () => { const asset = makePrices('drawdown', [100, 120, 90, 110]); assert(Math.abs(asset.stats.maxDrawdown + .25) < 1e-10, 'Expected 25% maximum drawdown.') })
