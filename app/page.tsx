@@ -27,7 +27,7 @@ function simulate(input: Inputs) {
   }
   finals.sort((a, b) => a - b)
   const percentile = (p: number) => finals[Math.floor((finals.length - 1) * p)]
-  return { paths, p10: percentile(.1), p50: percentile(.5), p90: percentile(.9), positive: finals.filter(x => x >= input.initial).length / finals.length * 100 }
+  return { paths, p10: percentile(.1), p50: percentile(.5), p90: percentile(.9), positive: finals.filter(x => x >= input.initial + input.annual * input.years).length / finals.length * 100 }
 }
 
 const money = (value: number, compact = false) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0, notation: compact && value >= 1000000 ? 'compact' : 'standard' }).format(value)
