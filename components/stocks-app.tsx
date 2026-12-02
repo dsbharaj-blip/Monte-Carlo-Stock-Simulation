@@ -1,9 +1,9 @@
 'use client'
 
 import dynamic from 'next/dynamic'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, AlertCircle, ArrowDownRight, ArrowUpRight, BarChart3, CircleHelp, Download, FileUp, Plus, RefreshCw, Scale, Trash2 } from 'lucide-react'
-import { analyzePrices, alignAssets, benchmarkStats, correlation, parsePriceCsv, portfolioPeriodReturns, priceLookupAvailabilitySchema, priceLookupResponseSchema, riskFreeRateSchema, type AnalyzedAsset, type PricePoint } from '@/lib/stock-analysis'
+import { analyzePrices, alignAssets, benchmarkStats, correlation, parsePriceCsv, portfolioPeriodReturns, priceLookupResponseSchema, riskFreeRateSchema, type AnalyzedAsset, type PricePoint } from '@/lib/stock-analysis'
 
 const StockCharts = dynamic(() => import('./stock-charts').then(module => module.StockCharts), { ssr: false, loading: () => <div className="charts-loading">Preparing charts…</div> })
 const warningText = 'Historical results do not predict future returns. Short histories can be misleading. Consider using a more conservative return.'
@@ -27,9 +27,25 @@ export default function StocksApp() {
   const [notice, setNotice] = useState('')
   const [benchmarkId, setBenchmarkId] = useState('')
   const [logScale, setLogScale] = useState(false)
-  const [lookupState, setLookupState] = useState<'unknown' | 'enabled' | 'disabled'>('unknown')
   const [ticker, setTicker] = useState('')
   const [loadingTicker, setLoadingTicker] = useState(false)
+  const [tickerFeedback, setTickerFeedback] = useState('')
+  const [fullHistory, setFullHistory] = useState(false)
+  const [lookupCount, setLookupCount] = useState(0)
+  const [cooldownSeconds, setCooldownSeconds] = useState(0)
+  const inFlightLookup = useRef<{ key: string; controller: AbortController } | null>(null)
+  const cooldownUntilRef = useRef(0)
+  useEffect(() => {
+    try { setLookupCount(Number(window.sessionStorage.getItem('stock-analysis-lookups')) || 0) } catch {}
+    const interval = window.setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((cooldownUntilRef.current - Date.now()) / 1000))
+      setCooldownSeconds(current => current === remaining ? current : remaining)
+    }, 250)
+    return () => {
+      window.clearInterval(interval)
+      inFlightLookup.current?.controller.abort()
+    }
+  }, [])
   const [weights, setWeights] = useState<number[]>([])
   const [rebalance, setRebalance] = useState<Rebalance>('annually')
   const [portfolioReady, setPortfolioReady] = useState(false)
@@ -69,27 +85,52 @@ export default function StocksApp() {
     const url = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' }))
     const anchor = document.createElement('a'); anchor.href = url; anchor.download = 'sample-prices.csv'; anchor.click(); URL.revokeObjectURL(url)
   }
-  const checkTickerAvailability = async () => {
-    try { const response = await fetch('/api/prices'); const data = priceLookupAvailabilitySchema.safeParse(await response.json()); if (!response.ok || !data.success) throw new Error('Invalid lookup status response.'); setLookupState(data.data.available ? 'enabled' : 'disabled') }
-    catch { setLookupState('disabled'); setError('Could not check ticker lookup availability.') }
-  }
   const fetchTicker = async () => {
-    if (!ticker.trim()) { setError('Enter a ticker symbol.'); return }
-    setLoadingTicker(true); setError('')
+    const symbol = ticker.trim().toUpperCase()
+    if (!symbol) { setTickerFeedback('Enter a ticker symbol.'); return }
+    if (assets.length >= 5) { setTickerFeedback('Remove an asset before loading another.'); return }
+    if (cooldownUntilRef.current > Date.now()) return
+    const key = `${symbol}:${fullHistory ? 'full' : 'compact'}`
+    if (inFlightLookup.current) {
+      if (inFlightLookup.current.key === key) return
+      return
+    }
+    const controller = new AbortController()
+    const request = { key, controller }
+    inFlightLookup.current = request
+    cooldownUntilRef.current = Date.now() + 15000
+    setCooldownSeconds(15)
+    setLookupCount(count => {
+      const next = count + 1
+      try { window.sessionStorage.setItem('stock-analysis-lookups', String(next)) } catch {}
+      return next
+    })
+    setLoadingTicker(true)
+    setTickerFeedback('')
     try {
-      const response = await fetch(`/api/prices?symbol=${encodeURIComponent(ticker.trim())}`)
+      const params = new URLSearchParams({ symbol, outputsize: fullHistory ? 'full' : 'compact' })
+      const response = await fetch(`/api/prices?${params}`, { signal: controller.signal })
       const data = await response.json()
-      if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : 'Ticker lookup failed.')
+      if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : 'Upstream service unavailable')
       const validated = priceLookupResponseSchema.safeParse(data)
-      if (!validated.success) throw new Error('The ticker response contained invalid price data.')
+      if (!validated.success) throw new Error('Upstream service unavailable')
       const id = crypto.randomUUID()
       const parsed = { id, name: validated.data.symbol.slice(0, 30), points: validated.data.points }
       if (assets.some(asset => asset.name.toLowerCase() === parsed.name.toLowerCase())) throw new Error('This ticker is already loaded.')
       const nextAsset = analyzePrices(parsed, effectiveRiskFreePct)
       if (assets.length) alignAssets([...assets, nextAsset])
-      setAssets(current => [...current, nextAsset]); setWeights(current => [...current, 0]); setTicker(''); setNotice(`${parsed.name} loaded.`)
-    } catch (issue) { setError(issue instanceof Error ? issue.message : 'Ticker lookup failed.') }
-    finally { setLoadingTicker(false) }
+      setAssets(current => [...current, nextAsset])
+      setWeights(current => [...current, 0])
+      setTicker('')
+      setTickerFeedback(validated.data.adjusted === false ? `${parsed.name} loaded. Raw Close prices are not adjusted for splits and dividends; adjusted CSV data is preferred.` : `${parsed.name} loaded.`)
+    } catch (issue) {
+      if (!(issue instanceof DOMException && issue.name === 'AbortError')) setTickerFeedback(issue instanceof Error ? issue.message : 'Upstream service unavailable')
+    } finally {
+      if (inFlightLookup.current === request) {
+        inFlightLookup.current = null
+        setLoadingTicker(false)
+      }
+    }
   }
   const exportCsv = () => {
     const headers = ['Asset', 'CAGR', 'Annualized volatility', 'Best period', 'Worst period', 'Positive periods', 'Maximum drawdown', 'Current drawdown', 'Sharpe', 'Sortino', 'Calmar', 'VaR 95%', 'CVaR 95%', 'Skewness', 'Excess kurtosis']
@@ -133,7 +174,7 @@ export default function StocksApp() {
 
   return <main className="app-shell stock-app"><aside className="sidebar"><a className="brand" href="/"><div className="brand-mark"><Activity size={19}/></div><span>pathwise</span></a><div className="nav-label">WORKSPACE</div><a className="nav-item" href="/"><BarChart3 size={17}/> Projection lab</a><a className="nav-item active" href="/stocks"><Activity size={17}/> Stock analysis</a><a className="nav-item" href="/diagnostics"><CircleHelp size={17}/> Diagnostics</a><div className="sidebar-note"><div className="note-icon"><Scale size={15}/></div><strong>History, not a forecast</strong><p>Historical analysis is descriptive. It cannot predict future outcomes.</p></div><div className="sidebar-bottom"><span className="status-dot"/>Analysis ready</div></aside><section className="main-area"><header className="topbar"><div className="breadcrumb">Workspace <span>/</span> <strong>Stock analysis</strong></div><a className="help-button" href="/assumptions"><CircleHelp size={17}/><span>How it works</span></a></header><div className="page-content stock-content"><div className="heading-row stock-heading"><div><div className="eyebrow"><span className="eyebrow-dot"/>HISTORICAL MARKET ANALYSIS</div><h1>Understand the <em>history.</em></h1><p className="subtitle">Analyze historical prices and risk. Past results do not predict the future.</p></div></div>
   <section className="stock-card data-entry"><header className="entry-header"><div><h2>Load price history</h2><p>Paste or upload data for up to five stocks or funds.</p></div><button className="sample-button" onClick={downloadSample}><Download size={14}/>Download sample CSV</button></header><div className="adjusted-note"><AlertCircle size={15}/><span>Adjusted prices are preferred because they account for stock splits and dividends.</span></div><div className="entry-controls"><label className="field"><span>Asset name</span><input className="text-input" value={draftName} maxLength={30} onChange={event => setDraftName(event.target.value)} placeholder="e.g. Broad market fund"/></label><label className="field"><span>Date format</span><select className="text-input" value={dateFormat} onChange={event => setDateFormat(event.target.value as DateFormat)}><option>YYYY-MM-DD</option><option>MM/DD/YYYY</option><option>DD/MM/YYYY</option></select></label><label className="upload-button"><FileUp size={15}/>Upload CSV<input type="file" accept=".csv,text/csv" onChange={event => void uploadCsv(event.target.files?.[0])}/></label></div><label className="field csv-field"><span>CSV data <small>Date and Close (or Adj Close) columns; comma or semicolon separated</small></span><textarea aria-label="Paste price CSV" rows={5} value={draftCsv} onChange={event => setDraftCsv(event.target.value)} placeholder={'Date,Close,Adj Close\n2024-01-02,100.00,100.00\n…'}/></label><div className="entry-footer"><span>{assets.length}/5 assets loaded</span><button className="run-button stock-primary" onClick={addCsv} disabled={!draftCsv.trim() || assets.length >= 5}><Plus size={14}/>Add asset</button></div>{error && <div className="stock-error" role="alert"><AlertCircle size={15}/>{error}</div>}{notice && <p className="stock-notice" role="status">{notice}</p>}
-  <div className="ticker-area">{lookupState === 'unknown' ? <button className="text-action" onClick={() => void checkTickerAvailability()}>Check optional ticker lookup availability</button> : lookupState === 'disabled' ? <p className="ticker-note">Add an API key to enable ticker lookup.</p> : <div className="ticker-form"><label className="field"><span>Ticker lookup</span><input className="text-input" maxLength={12} value={ticker} onChange={event => setTicker(event.target.value.toUpperCase())} placeholder="AAPL" aria-label="Ticker symbol"/></label><button className="sample-button" onClick={() => void fetchTicker()} disabled={loadingTicker}>{loadingTicker ? 'Loading…' : 'Look up ticker'}</button></div>}</div></section>
+  <div className="ticker-area"><div className="ticker-form"><label className="field"><span>Ticker lookup</span><input className="text-input" maxLength={12} value={ticker} onChange={event => setTicker(event.target.value.toUpperCase())} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void fetchTicker() } }} placeholder="AAPL" aria-label="Ticker symbol"/></label><button className="sample-button" onClick={() => void fetchTicker()} disabled={loadingTicker || cooldownSeconds > 0 || assets.length >= 5}>{loadingTicker ? 'Fetching…' : cooldownSeconds > 0 ? `Wait ${cooldownSeconds}s` : 'Fetch'}</button></div><label className="ticker-option"><input type="checkbox" checked={fullHistory} onChange={event => setFullHistory(event.target.checked)}/>Full history (daily compact is the default; full requests more data)</label><p className="ticker-note">The free Alpha Vantage tier allows about 25 requests per day. Lookups used this session: {lookupCount}. Server cache lasts 24 hours and resets on redeploy.</p>{tickerFeedback && <p className="ticker-feedback" role="status">{tickerFeedback}</p>}</div></section>
   {assets.length > 0 && !loaded.length && <div className="stock-error" role="alert"><AlertCircle size={15}/>These assets do not share at least 60 exact observation dates. Load overlapping histories or remove an asset.</div>}
   {assets.length > 0 && loaded.length > 0 && <><section className="stock-card asset-list"><header><div><h2>Loaded assets</h2><p>Common date range: {dateRange(loaded[0].points)} · {alignment.dates.length.toLocaleString()} aligned observations</p></div><button className="sample-button" onClick={exportCsv}><Download size={14}/>Export comparison CSV</button></header><div className="asset-pills">{loaded.map(asset => <div className="asset-pill" key={asset.id}><span className="asset-dot"/>{asset.name}<small>{asset.frequency} · {asset.points.length.toLocaleString()}</small><button onClick={() => removeAsset(asset.id)} aria-label={`Remove ${asset.name}`}><Trash2 size={13}/></button></div>)}</div>{loaded.map(asset => asset.droppedRows > 0 && <p key={asset.id} className="data-warning">{asset.name}: {asset.droppedRows} rows excluded during cleaning or date alignment.</p>)}{loaded.flatMap(asset => asset.warnings.map((warning, i) => <p className="data-warning" key={`${asset.id}-${i}`}>{asset.name}: {warning}</p>))}</section>
   <div className="stock-tabs" role="tablist" aria-label="Analysis view"><button role="tab" aria-selected={tab === 'overview'} onClick={() => setTab('overview')}>Overview</button><button role="tab" aria-selected={tab === 'charts'} onClick={() => setTab('charts')}>Charts</button></div>

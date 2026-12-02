@@ -4,7 +4,7 @@ import { z } from 'zod'
 export const riskFreeRateSchema = z.number().finite().min(-5).max(30)
 export const pricePointSchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => Number.isFinite(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value), close: z.number().finite().positive() })
 export const stockAssetSchema = z.object({ id: z.string().min(1), name: z.string().min(1).max(30), points: z.array(pricePointSchema).min(60) })
-export const priceLookupResponseSchema = z.object({ symbol: z.string().min(1).max(12), points: z.array(pricePointSchema).min(60) })
+export const priceLookupResponseSchema = z.object({ symbol: z.string().min(1).max(12), points: z.array(pricePointSchema).min(60), adjusted: z.boolean().optional() })
 export const priceLookupAvailabilitySchema = z.object({ available: z.boolean() })
 export type PricePoint = z.infer<typeof pricePointSchema>
 export type StockAsset = z.infer<typeof stockAssetSchema>
