@@ -3,8 +3,8 @@ import type { Metadata, Viewport } from 'next'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'Pathwise — Monte Carlo Projection Lab',
-  description: 'Explore possible portfolio outcomes with an interactive Monte Carlo stock market simulation.',
+  title: 'Pathwise — Projection & Stock Analysis',
+  description: 'Explore hypothetical portfolio projections and analyze historical stock and fund performance with transparent assumptions.',
   generator: 'v0.app',
   icons: {
     icon: [
