@@ -1,4 +1,3 @@
-[README.md](https://github.com/user-attachments/files/35773119/README.md)
 # Pathwise: Portfolio Projection Lab
 
 **A Monte Carlo web app for exploring the range of possible investment outcomes, and for analysing historical price data.**
